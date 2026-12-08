@@ -55,6 +55,29 @@
   .flag.live::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%;
                        background: #34c759; margin-right: 5px; vertical-align: 1px; }
   #empty { padding: 40px 20px; text-align: center; color: var(--hint); }
+  #main { flex: 1; position: relative; display: flex; min-height: 0; }
+  #listBtn { flex: none; border: 0; background: var(--panel); color: var(--text); font: inherit; font-size: 13px;
+             font-weight: 600; padding: 6px 10px; border-radius: 9px; cursor: pointer; }
+  #listBtn.on { background: var(--accent); color: var(--accent-text); }
+  #list { display: none; flex-direction: column; background: var(--bg); z-index: 1000; min-height: 0; }
+  #list.open { display: flex; }
+  #list input { margin: 8px 10px; padding: 8px 10px; border-radius: 9px; border: 0; background: var(--panel);
+                color: var(--text); font: inherit; outline: none; }
+  #items { overflow-y: auto; flex: 1; }
+  .it { display: flex; gap: 10px; padding: 9px 12px; border-bottom: 1px solid rgba(128,128,128,.15); cursor: pointer; }
+  .it:active, .it:hover { background: var(--panel); }
+  .it .badge { flex: none; width: 24px; height: 24px; border-radius: 50%; color: #fff; font-size: 11px; font-weight: 700;
+               display: flex; align-items: center; justify-content: center; margin-top: 1px; }
+  .it .nm { font-weight: 600; }
+  .it .ad { color: var(--hint); font-size: 12px; margin-top: 2px; }
+  /* телефон: список снизу на пол-экрана; компьютер: слева */
+  @media (max-width: 700px) {
+    #main { flex-direction: column-reverse; }
+    #list { height: 48%; border-top: 1px solid rgba(128,128,128,.25); }
+  }
+  @media (min-width: 701px) {
+    #list { width: 340px; border-right: 1px solid rgba(128,128,128,.25); }
+  }
 </style>
 </head>
 <body>
@@ -65,9 +88,13 @@
       <button data-by="drv" class="on">Экспедитор</button>
       <button data-by="agt">Агент</button>
     </div>
+    <button id="listBtn">☰ Список</button>
   </header>
   <div id="chips"></div>
-  <div id="map"></div>
+  <div id="main">
+    <div id="list"><input id="q" type="search" placeholder="Поиск по названию или адресу"><div id="items"></div></div>
+    <div id="map"></div>
+  </div>
 </div>
 <script>
 var DATA = /*MAP_DATA*/null;
@@ -102,6 +129,7 @@ async function decodeHash(h) {
   }
   if (!DATA) {
     document.getElementById("seg").style.display = "none";
+    document.getElementById("listBtn").style.display = "none";
     var keys = parts.map(function (p) { return p.indexOf("=") > 0 ? p.split("=")[0] : (p ? "данные:" + p.length : ""); })
                     .filter(Boolean).join(", ");
     document.getElementById("map").outerHTML = '<div id="empty">Нет данных для карты.<br>Открой карту из бота.' +
@@ -172,7 +200,21 @@ async function decodeHash(h) {
     bounds.push(start);
   }
 
+  // p[6] — адрес (у магазинов Olma); экспедитора у них нет → красим по региону
+  var hasDrv = points.some(function (p) { return p[4]; });
+  if (!hasDrv) document.getElementById("seg").style.display = "none";
+
   var layers = [], chips = document.getElementById("chips");
+  var markers = [], colorOf = [];   // по номеру точки — для списка
+  function popupHtml(p, idx) {
+    var meta = "";
+    if (p[6]) meta += "<div>🏠 " + esc(p[6]) + "</div>";
+    var zone = [p[3], p[5]].filter(Boolean).join(" · ");
+    if (zone) meta += "<div>" + (p[6] ? "📍 " : "👤 Агент: ") + esc(zone) + "</div>";
+    if (p[4]) meta += "<div>🚚 " + esc(shortDrv(p[4])) + "</div>";
+    return '<div class="pop"><b>' + (ordered ? (idx + 1) + ". " : "") + esc(p[2]) + '</b><div class="meta">' +
+           meta + "</div>" + navLinks(p[0], p[1]) + "</div>";
+  }
   function draw(by) {
     layers.forEach(function (l) { map.removeLayer(l); });
     layers = [];
@@ -195,11 +237,10 @@ async function decodeHash(h) {
         } else {
           m = L.circleMarker([p[0], p[1]], { radius: 8, color: "#fff", weight: 2, fillColor: color, fillOpacity: 0.95 });
         }
-        var meta = (p[3] || p[5] ? "<div>👤 Агент: " + esc([p[3], p[5]].filter(Boolean).join(" · ")) + "</div>" : "") +
-                   "<div>🚚 " + esc(shortDrv(p[4])) + "</div>";
-        m.bindPopup('<div class="pop"><b>' + (ordered ? (idx + 1) + ". " : "") + esc(p[2]) + '</b><div class="meta">' +
-                    meta + "</div>" + navLinks(p[0], p[1]) + "</div>");
+        m.bindPopup(popupHtml(p, idx));
         m.addTo(layer);
+        markers[idx] = m;
+        colorOf[idx] = color;
       });
       layers.push(layer);
       if (keys.length > 1) {
@@ -214,8 +255,51 @@ async function decodeHash(h) {
       }
     });
     chips.style.display = chips.children.length ? "" : "none";
+    renderList();
   }
-  draw("drv");
+
+  // --- список точек (как в Яндекс Картах): нажал → карта показывает точку ---
+  var listEl = document.getElementById("list"), itemsEl = document.getElementById("items"),
+      qEl = document.getElementById("q"), listBtn = document.getElementById("listBtn");
+  var narrow = window.matchMedia("(max-width: 700px)");
+  function renderList() {
+    var q = qEl.value.trim().toLowerCase(), html = "", shown = 0;
+    points.forEach(function (p, idx) {
+      var hay = (p[2] + " " + (p[6] || "") + " " + (p[3] || "") + " " + (p[4] || "")).toLowerCase();
+      if (q && hay.indexOf(q) === -1) return;
+      if (++shown > 400) return;   // огромные списки не рисуем целиком
+      var sub = p[6] || [p[3], p[4] ? shortDrv(p[4]) : ""].filter(Boolean).join(" · ");
+      html += '<div class="it" data-i="' + idx + '"><div class="badge" style="background:' + (colorOf[idx] || "#888") +
+              '">' + (ordered ? idx + 1 : "") + '</div><div><div class="nm">' + esc(p[2]) + '</div>' +
+              (sub ? '<div class="ad">' + esc(sub) + "</div>" : "") + "</div></div>";
+    });
+    if (!shown) html = '<div id="empty">Ничего не найдено</div>';
+    else if (shown > 400) html += '<div id="empty">…ещё ' + (shown - 400) + ', уточни поиск</div>';
+    itemsEl.innerHTML = html;
+  }
+  itemsEl.onclick = function (e) {
+    var it = e.target.closest(".it");
+    if (!it) return;
+    var idx = +it.getAttribute("data-i"), m = markers[idx], p = points[idx];
+    if (!m) return;
+    // если группа этой точки скрыта фильтром — показываем её
+    layers.forEach(function (l) { if (l.hasLayer(m) && !map.hasLayer(l)) l.addTo(map); });
+    userMoved = true;
+    map.setView([p[0], p[1]], Math.max(map.getZoom(), 16));
+    m.openPopup();
+  };
+  qEl.oninput = renderList;
+  function setList(open) {
+    listEl.classList.toggle("open", open);
+    listBtn.classList.toggle("on", open);
+    setTimeout(fit, 50);   // карта стала меньше — заново показываем все точки
+  }
+  listBtn.onclick = function () { setList(!listEl.classList.contains("open")); };
+  if (!points.length) listBtn.style.display = "none";
+  // на компьютере список открыт сразу (как в Яндексе), на телефоне — по кнопке
+  if (points.length && !narrow.matches) setList(true);
+
+  draw(hasDrv ? "drv" : "agt");
   Array.prototype.forEach.call(document.querySelectorAll("#seg button"), function (btn) {
     btn.onclick = function () {
       document.querySelectorAll("#seg button").forEach(function (x) { x.classList.remove("on"); });
