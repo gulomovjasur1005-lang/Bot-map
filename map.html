@@ -4,6 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
 <title>Карта доставки</title>
+<script>
+  // Запоминаем адрес ДО скрипта Телеграма: он дописывает в #хеш свои
+  // параметры (tgWebAppData=…&…) и может его переписать.
+  window.__RAW_HASH = location.hash;
+</script>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
@@ -85,12 +90,21 @@ async function decodeHash(h) {
   if (tg) { try { tg.ready(); tg.expand(); } catch (e) {} }
   var inTg = !!(tg && tg.initData);
 
-  if (!DATA && location.hash.length > 1) {
-    try { DATA = await decodeHash(location.hash.slice(1)); } catch (e) { DATA = null; }
+  // В хеше могут быть и наши данные, и параметры Телеграма через «&».
+  // Наш кусок — единственный без «=» (base64 без хвостовых «=»).
+  var raw = (window.__RAW_HASH || location.hash || "").replace(/^#/, "");
+  var parts = raw.split("&"), err = "";
+  for (var i = 0; !DATA && i < parts.length; i++) {
+    var part = parts[i];
+    if (!part || part.indexOf("=") !== -1) continue;
+    try { DATA = await decodeHash(part); } catch (e) { err = String(e && e.message || e); }
   }
   if (!DATA) {
     document.getElementById("seg").style.display = "none";
-    document.getElementById("map").outerHTML = '<div id="empty">Нет данных для карты.<br>Открой карту из бота.</div>';
+    var keys = parts.map(function (p) { return p.indexOf("=") > 0 ? p.split("=")[0] : (p ? "данные:" + p.length : ""); })
+                    .filter(Boolean).join(", ");
+    document.getElementById("map").outerHTML = '<div id="empty">Нет данных для карты.<br>Открой карту из бота.' +
+      '<br><br><small>диагностика: ' + esc(keys || "пусто") + (err ? " · " + esc(err) : "") + "</small></div>";
     return;
   }
 
