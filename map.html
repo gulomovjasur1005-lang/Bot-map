@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<title>Карта доставки</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+  :root {
+    --bg: var(--tg-theme-bg-color, #ffffff);
+    --text: var(--tg-theme-text-color, #1d1d1f);
+    --hint: var(--tg-theme-hint-color, #8a8a8e);
+    --accent: var(--tg-theme-button-color, #2481cc);
+    --accent-text: var(--tg-theme-button-text-color, #ffffff);
+    --panel: var(--tg-theme-secondary-bg-color, #f2f2f7);
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; font: 14px/1.35 -apple-system, "Segoe UI", Roboto, sans-serif;
+               background: var(--bg); color: var(--text); }
+  #app { display: flex; flex-direction: column; height: 100%; }
+  header { padding: 10px 12px 4px; display: flex; align-items: center; gap: 10px; }
+  header .ttl { flex: 1; min-width: 0; }
+  h1 { font-size: 16px; margin: 0 0 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .sub { color: var(--hint); font-size: 12px; }
+  .seg { display: flex; background: var(--panel); border-radius: 9px; padding: 2px; flex: none; }
+  .seg button { border: 0; background: transparent; color: var(--text); font: inherit; font-size: 12px;
+                padding: 5px 9px; border-radius: 7px; cursor: pointer; }
+  .seg button.on { background: var(--accent); color: var(--accent-text); font-weight: 600; }
+  #chips { display: flex; gap: 6px; overflow-x: auto; padding: 6px 12px 10px; scrollbar-width: none; }
+  #chips::-webkit-scrollbar { display: none; }
+  .chip { flex: none; display: flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 999px;
+          background: var(--panel); border: 0; color: var(--text); font: inherit; font-size: 13px; cursor: pointer; }
+  .chip .dot { width: 10px; height: 10px; border-radius: 50%; flex: none; }
+  .chip.off { opacity: .4; }
+  #map { flex: 1; }
+  .pop b { display: block; margin-bottom: 2px; }
+  .pop .meta { color: #555; font-size: 12px; margin-bottom: 8px; }
+  .pop .meta div { margin-top: 2px; }
+  .pop .btns { display: flex; gap: 6px; }
+  .pop a { flex: 1; text-align: center; padding: 6px 8px; border-radius: 8px; text-decoration: none;
+           background: #2481cc; color: #fff !important; font-weight: 600; font-size: 12px; }
+  .pop a.y { background: #fc3f1d; }
+  .num { width: 24px; height: 24px; border-radius: 50%; color: #fff; font-size: 11px; font-weight: 700;
+         display: flex; align-items: center; justify-content: center; border: 2px solid #fff;
+         box-shadow: 0 1px 3px rgba(0,0,0,.4); }
+  .flag { background: #111; color: #fff; padding: 3px 7px; border-radius: 8px; font-size: 12px; font-weight: 600;
+          white-space: nowrap; box-shadow: 0 1px 4px rgba(0,0,0,.35); }
+  .flag.live::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%;
+                       background: #34c759; margin-right: 5px; vertical-align: 1px; }
+  #empty { padding: 40px 20px; text-align: center; color: var(--hint); }
+</style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <div class="ttl"><h1 id="title">Карта</h1><div class="sub" id="sub"></div></div>
+    <div class="seg" id="seg">
+      <button data-by="drv" class="on">Экспедитор</button>
+      <button data-by="agt">Агент</button>
+    </div>
+  </header>
+  <div id="chips"></div>
+  <div id="map"></div>
+</div>
+<script>
+var DATA = /*MAP_DATA*/null;
+
+async function decodeHash(h) {
+  var compressed = h.charAt(0) === "z";
+  var s = (compressed ? h.slice(1) : h).replace(/-/g, "+").replace(/_/g, "/");
+  while (s.length % 4) s += "=";
+  var bin = atob(s), bytes = new Uint8Array(bin.length);
+  for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  if (compressed) {
+    var stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
+    return JSON.parse(await new Response(stream).text());
+  }
+  return JSON.parse(new TextDecoder().decode(bytes));
+}
+
+(async function () {
+  var tg = window.Telegram && window.Telegram.WebApp;
+  if (tg) { try { tg.ready(); tg.expand(); } catch (e) {} }
+  var inTg = !!(tg && tg.initData);
+
+  if (!DATA && location.hash.length > 1) {
+    try { DATA = await decodeHash(location.hash.slice(1)); } catch (e) { DATA = null; }
+  }
+  if (!DATA) {
+    document.getElementById("seg").style.display = "none";
+    document.getElementById("map").outerHTML = '<div id="empty">Нет данных для карты.<br>Открой карту из бота.</div>';
+    return;
+  }
+
+  // p: [lat, lon, клиент, ТП-код, экспедитор, торговый представитель]
+  var points = DATA.p || [], drivers = DATA.d || [], ordered = !!DATA.o, start = DATA.s;
+  document.getElementById("title").textContent = DATA.t || "Карта";
+  var subParts = [];
+  if (points.length) subParts.push(points.length + " точек");
+  if (drivers.length) subParts.push(drivers.length + " на линии");
+  document.getElementById("sub").textContent = subParts.join(" · ");
+  if (!points.length) document.getElementById("seg").style.display = "none";
+
+  var map = L.map("map", { zoomControl: false });
+  L.control.zoom({ position: "bottomright" }).addTo(map);
+
+  // Подложка Esri (OSM напрямую блокирует запросы из файлов и Mini App).
+  L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}", {
+    maxZoom: 19, attribution: "© Esri, HERE, Garmin, © OpenStreetMap"
+  }).addTo(map);
+
+  var COLORS = ["#2a78d6", "#e8590c", "#2f9e44", "#ae3ec9", "#c92a2a", "#0b7285",
+                "#e67700", "#5f3dc4", "#d6336c", "#5c940d", "#1864ab", "#862e9c",
+                "#495057", "#a61e4d"];
+
+  function esc(t) {
+    return String(t).replace(/[&<>"]/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c];
+    });
+  }
+  // "Экспедитор № 8 Инкорбеков Елдор" → "№8 Инкорбеков Елдор"
+  function shortDrv(s) {
+    return String(s || "").replace(/^\s*Экспедитор\s*/i, "").replace(/№\s*/, "№")
+                          .replace(/\(\d+\)/, "").trim() || "без экспедитора";
+  }
+  window.__go = function (url) {
+    if (inTg && tg.openLink) { tg.openLink(url); return false; }
+    return true;
+  };
+  function navLinks(lat, lon) {
+    var y = "https://yandex.uz/maps/?mode=routes&rtext=~" + lat + "%2C" + lon + "&rtt=auto&ruri=~";
+    var g = "https://www.google.com/maps/dir/?api=1&destination=" + lat + "," + lon + "&travelmode=driving";
+    return '<div class="btns">' +
+      '<a class="y" href="' + y + '" target="_blank" onclick="return __go(this.href)">Яндекс</a>' +
+      '<a href="' + g + '" target="_blank" onclick="return __go(this.href)">Google</a></div>';
+  }
+  function zoneSort(a, b) {
+    var ma = a.match(/^(\D*)-?(\d+)/), mb = b.match(/^(\D*)-?(\d+)/);
+    var ka = ma ? (ma[1].indexOf("ТП") === 0 ? "0" : "1") + ma[1] + "|" + ma[2] : "2" + a;
+    var kb = mb ? (mb[1].indexOf("ТП") === 0 ? "0" : "1") + mb[1] + "|" + mb[2] : "2" + b;
+    return ka < kb ? -1 : ka > kb ? 1 : 0;
+  }
+
+  var bounds = [];
+  points.forEach(function (p) { bounds.push([p[0], p[1]]); });
+
+  // линия маршрута + старт
+  if (ordered && points.length) {
+    var line = (start ? [start] : []).concat(points.map(function (p) { return [p[0], p[1]]; }));
+    L.polyline(line, { color: "#1d1d1f", weight: 3, opacity: 0.55, dashArray: "6 6" }).addTo(map);
+  }
+  if (start) {
+    L.marker(start, { zIndexOffset: 900, icon: L.divIcon({ className: "", iconSize: null, iconAnchor: [0, 12],
+      html: '<div class="flag">🚩 Старт</div>' }) }).addTo(map);
+    bounds.push(start);
+  }
+
+  var layers = [], chips = document.getElementById("chips");
+  function draw(by) {
+    layers.forEach(function (l) { map.removeLayer(l); });
+    layers = [];
+    chips.innerHTML = "";
+    var groups = {};
+    points.forEach(function (p, idx) {
+      var key = by === "drv" ? shortDrv(p[4]) : (p[3] || "—");
+      (groups[key] = groups[key] || []).push(idx);
+    });
+    var keys = Object.keys(groups);
+    keys.sort(by === "drv" ? function (a, b) { return groups[b].length - groups[a].length || a.localeCompare(b); }
+                           : zoneSort);
+    keys.forEach(function (key, ci) {
+      var color = COLORS[ci % COLORS.length], layer = L.layerGroup().addTo(map);
+      groups[key].forEach(function (idx) {
+        var p = points[idx], m;
+        if (ordered) {
+          m = L.marker([p[0], p[1]], { icon: L.divIcon({ className: "", iconSize: [24, 24], iconAnchor: [12, 12],
+            html: '<div class="num" style="background:' + color + '">' + (idx + 1) + "</div>" }) });
+        } else {
+          m = L.circleMarker([p[0], p[1]], { radius: 8, color: "#fff", weight: 2, fillColor: color, fillOpacity: 0.95 });
+        }
+        var meta = (p[3] || p[5] ? "<div>👤 Агент: " + esc([p[3], p[5]].filter(Boolean).join(" · ")) + "</div>" : "") +
+                   "<div>🚚 " + esc(shortDrv(p[4])) + "</div>";
+        m.bindPopup('<div class="pop"><b>' + (ordered ? (idx + 1) + ". " : "") + esc(p[2]) + '</b><div class="meta">' +
+                    meta + "</div>" + navLinks(p[0], p[1]) + "</div>");
+        m.addTo(layer);
+      });
+      layers.push(layer);
+      if (keys.length > 1) {
+        var b = document.createElement("button");
+        b.className = "chip";
+        b.innerHTML = '<span class="dot" style="background:' + color + '"></span>' + esc(key) + " · " + groups[key].length;
+        b.onclick = function () {
+          if (map.hasLayer(layer)) { map.removeLayer(layer); b.classList.add("off"); }
+          else { layer.addTo(map); b.classList.remove("off"); }
+        };
+        chips.appendChild(b);
+      }
+    });
+    chips.style.display = chips.children.length ? "" : "none";
+  }
+  draw("drv");
+  Array.prototype.forEach.call(document.querySelectorAll("#seg button"), function (btn) {
+    btn.onclick = function () {
+      document.querySelectorAll("#seg button").forEach(function (x) { x.classList.remove("on"); });
+      btn.classList.add("on");
+      draw(btn.getAttribute("data-by"));
+    };
+  });
+
+  var now = Date.now() / 1000;
+  drivers.forEach(function (d) {
+    var mins = Math.max(0, Math.round((now - d[3]) / 60));
+    var ago = mins < 1 ? "только что" : mins < 60 ? mins + " мин назад" :
+              Math.floor(mins / 60) + " ч " + (mins % 60) + " мин назад";
+    L.marker([d[0], d[1]], { zIndexOffset: 1000, icon: L.divIcon({ className: "", iconSize: null, iconAnchor: [0, 12],
+        html: '<div class="flag' + (d[4] ? " live" : "") + '">🚚 ' + esc(d[2]) + "</div>" }) })
+      .bindPopup('<div class="pop"><b>' + esc(d[2]) + '</b><div class="meta">' +
+                 (d[4] ? "🟢 транслирует · " : "") + ago + "</div>" + navLinks(d[0], d[1]) + "</div>")
+      .addTo(map);
+    bounds.push([d[0], d[1]]);
+  });
+
+  // показываем все точки; повторяем, когда окно получит настоящий размер
+  // (в Телеграме Mini App раскрывается уже после загрузки)
+  var userMoved = false;
+  function fit() {
+    map.invalidateSize();
+    if (userMoved) return;
+    if (bounds.length === 1) map.setView(bounds[0], 15);
+    else if (bounds.length) map.fitBounds(bounds, { padding: [30, 30], maxZoom: 16 });
+    else map.setView([41.31, 69.28], 11);
+  }
+  fit();
+  setTimeout(fit, 400);
+  map.on("dragstart", function () { userMoved = true; });
+  window.addEventListener("resize", fit);
+  if (tg && tg.onEvent) tg.onEvent("viewportChanged", fit);
+})();
+</script>
+</body>
+</html>
