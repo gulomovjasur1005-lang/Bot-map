@@ -90,10 +90,11 @@ async function decodeHash(h) {
   if (tg) { try { tg.ready(); tg.expand(); } catch (e) {} }
   var inTg = !!(tg && tg.initData);
 
-  // В хеше могут быть и наши данные, и параметры Телеграма через «&».
-  // Наш кусок — единственный без «=» (base64 без хвостовых «=»).
+  // В хеше могут быть и наши данные, и параметры Телеграма — он дописывает
+  // их через «?» или «&» (#НАШИ_ДАННЫЕ?tgWebAppData=…&tgWebAppVersion=…).
+  // Наш кусок — единственный без «=» (base64 без «=», «?» и «&»).
   var raw = (window.__RAW_HASH || location.hash || "").replace(/^#/, "");
-  var parts = raw.split("&"), err = "";
+  var parts = raw.split(/[&?]/), err = "";
   for (var i = 0; !DATA && i < parts.length; i++) {
     var part = parts[i];
     if (!part || part.indexOf("=") !== -1) continue;
