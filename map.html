@@ -70,6 +70,18 @@
   #list input { margin: 8px 10px; padding: 8px 10px; border-radius: 9px; border: 0; background: var(--panel);
                 color: var(--text); font: inherit; outline: none; }
   #items { overflow-y: auto; flex: 1; }
+  #grp { flex: none; max-height: 45%; overflow-y: auto; border-bottom: 1px solid rgba(128,128,128,.25);
+         padding-bottom: 4px; }
+  #grp .gh { display: flex; gap: 6px; padding: 0 10px 6px; position: sticky; top: 0; background: var(--bg); }
+  #grp .gh button { flex: 1; border: 0; background: var(--panel); color: var(--text); font: inherit;
+                    font-size: 13px; font-weight: 600; padding: 7px 8px; border-radius: 9px; cursor: pointer; }
+  .g { display: flex; align-items: center; gap: 9px; padding: 7px 12px; cursor: pointer; }
+  .g:hover { background: var(--panel); }
+  .g .box { width: 18px; height: 18px; border-radius: 5px; border: 2px solid; flex: none; color: #fff;
+            font-size: 12px; font-weight: 700; display: flex; align-items: center; justify-content: center; }
+  .g .gn { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .g .cnt { color: var(--hint); font-size: 12px; flex: none; }
+  .hint { padding: 24px 16px; text-align: center; color: var(--hint); }
   .it { display: flex; gap: 10px; padding: 9px 12px; border-bottom: 1px solid rgba(128,128,128,.15); cursor: pointer; }
   .it:active, .it:hover { background: var(--panel); }
   .it .badge { flex: none; width: 24px; height: 24px; border-radius: 50%; color: #fff; font-size: 11px; font-weight: 700;
@@ -100,7 +112,7 @@
   <div id="chips"></div>
   <div id="routeBar" class="bar" style="display:none"></div>
   <div id="main">
-    <div id="list"><input id="q" type="search" placeholder="Поиск по названию или адресу"><div id="items"></div></div>
+    <div id="list"><input id="q" type="search" placeholder="Поиск по названию или адресу"><div id="grp"></div><div id="items"></div></div>
     <div id="map"></div>
   </div>
 </div>
@@ -197,9 +209,14 @@ async function decodeHash(h) {
   var bounds = [];          // точки + старт + доставщики — что показать на экране
   var extraBounds = [];     // доставщики (live)
   function computeBounds() {
-    bounds = points.map(function (p) { return [p[0], p[1]]; }).concat(extraBounds);
+    bounds = points.filter(function (p, i) { return isShown(i); })
+                   .map(function (p) { return [p[0], p[1]]; }).concat(extraBounds);
     if (start) bounds.push(start);
   }
+  // какие группы (доставщики / ТП) сейчас показаны на карте
+  var groupKeys = [], groupCnt = {}, groupColor = {}, layerOf = {}, keyOf = [],
+      shown = {}, shownBy = null;
+  function isShown(i) { return groupKeys.length <= 1 || !keyOf.length || !!shown[keyOf[i]]; }
   computeBounds();
 
   // линия маршрута + старт
@@ -225,6 +242,7 @@ async function decodeHash(h) {
   if (!hasDrv) document.getElementById("seg").style.display = "none";
 
   var layers = [], chips = document.getElementById("chips");
+  chips.style.display = "none";     // выбор групп теперь в панели слева
   var markers = [], colorOf = [];   // по номеру точки — для списка
   function popupHtml(p, idx) {
     var meta = "";
@@ -242,17 +260,31 @@ async function decodeHash(h) {
     layers = [];
     markers = [];
     colorOf = [];
-    chips.innerHTML = "";
+    keyOf = [];
+    layerOf = {};
     var groups = {};
     points.forEach(function (p, idx) {
       var key = by === "drv" ? shortDrv(p[4]) : (p[3] || "—");
       (groups[key] = groups[key] || []).push(idx);
+      keyOf[idx] = key;
     });
     var keys = Object.keys(groups);
-    keys.sort(by === "drv" ? function (a, b) { return groups[b].length - groups[a].length || a.localeCompare(b); }
+    keys.sort(by === "drv" ? function (a, b) { return drvNum(a) - drvNum(b) || a.localeCompare(b); }
                            : zoneSort);
+    groupKeys = keys;
+    groupCnt = {};
+    // общая карта (много доставщиков/групп) — сначала пусто, выбираешь сам
+    if (by !== shownBy) {
+      shown = {};
+      if (keys.length <= 3 || ordered) keys.forEach(function (k) { shown[k] = 1; });
+      shownBy = by;
+    }
     keys.forEach(function (key, ci) {
-      var color = COLORS[ci % COLORS.length], layer = L.layerGroup().addTo(map);
+      var color = COLORS[ci % COLORS.length], layer = L.layerGroup();
+      if (shown[key] || keys.length <= 1) layer.addTo(map);
+      layerOf[key] = layer;
+      groupColor[key] = color;
+      groupCnt[key] = groups[key].length;
       groups[key].forEach(function (idx) {
         var p = points[idx], m;
         if (ordered) {
@@ -267,20 +299,46 @@ async function decodeHash(h) {
         colorOf[idx] = color;
       });
       layers.push(layer);
-      if (keys.length > 1) {
-        var b = document.createElement("button");
-        b.className = "chip";
-        b.innerHTML = '<span class="dot" style="background:' + color + '"></span>' + esc(key) + " · " + groups[key].length;
-        b.onclick = function () {
-          if (map.hasLayer(layer)) { map.removeLayer(layer); b.classList.add("off"); }
-          else { layer.addTo(map); b.classList.remove("off"); }
-        };
-        chips.appendChild(b);
-      }
     });
-    chips.style.display = chips.children.length ? "" : "none";
+    renderGroups();
     renderList();
   }
+  function drvNum(s) { var m = String(s).match(/№\s*(\d+)/); return m ? +m[1] : 1e6; }
+
+  // --- панель групп: галочки + «Все» / «Убрать все» ---
+  var grpEl = document.getElementById("grp");
+  function shownCount() {
+    return points.filter(function (p, i) { return isShown(i); }).length;
+  }
+  function renderGroups() {
+    if (groupKeys.length <= 1) { grpEl.style.display = "none"; return; }
+    grpEl.style.display = "";
+    var html = '<div class="gh"><button data-a="all">✅ Все</button><button data-a="none">✖ Убрать все</button></div>';
+    groupKeys.forEach(function (k) {
+      var on = !!shown[k], c = groupColor[k];
+      html += '<div class="g" data-k="' + esc(k) + '"><span class="box" style="border-color:' + c +
+              ";background:" + (on ? c : "transparent") + '">' + (on ? "✓" : "") + '</span><span class="gn">' +
+              esc(k) + '</span><span class="cnt">' + groupCnt[k] + "</span></div>";
+    });
+    grpEl.innerHTML = html;
+    var n = shownCount();
+    document.getElementById("sub").textContent = points.length + " точек" +
+      (n < points.length ? " · на карте " + n : "");
+  }
+  function setShown(k, on) {
+    if (on) { shown[k] = 1; layerOf[k].addTo(map); }
+    else { delete shown[k]; map.removeLayer(layerOf[k]); }
+  }
+  grpEl.onclick = function (e) {
+    var a = e.target.closest("[data-a]"), g = e.target.closest(".g");
+    if (a) groupKeys.forEach(function (k) { setShown(k, a.getAttribute("data-a") === "all"); });
+    else if (g) { var k = g.getAttribute("data-k"); setShown(k, !shown[k]); }
+    else return;
+    renderGroups();
+    renderList();
+    userMoved = false;
+    fit();
+  };
 
   // --- список точек (как в Яндекс Картах): нажал → карта показывает точку ---
   var listEl = document.getElementById("list"), itemsEl = document.getElementById("items"),
@@ -288,7 +346,13 @@ async function decodeHash(h) {
   var narrow = window.matchMedia("(max-width: 700px)");
   function renderList() {
     var q = qEl.value.trim().toLowerCase(), html = "", shown = 0;
+    if (groupKeys.length > 1 && !shownCount()) {
+      itemsEl.innerHTML = '<div class="hint">👆 Отметь ' + (curBy === "drv" ? "доставщика" : "группу") +
+                          " — его точки появятся на карте и в списке</div>";
+      return;
+    }
     points.forEach(function (p, idx) {
+      if (!isShown(idx)) return;
       var hay = (p[2] + " " + (p[6] || "") + " " + (p[3] || "") + " " + (p[4] || "")).toLowerCase();
       if (q && hay.indexOf(q) === -1) return;
       if (++shown > 400) return;   // огромные списки не рисуем целиком
@@ -320,10 +384,11 @@ async function decodeHash(h) {
   }
   listBtn.onclick = function () { setList(!listEl.classList.contains("open")); };
   if (!points.length) listBtn.style.display = "none";
-  // на компьютере список открыт сразу (как в Яндексе), на телефоне — по кнопке
-  if (points.length && !narrow.matches) setList(true);
 
   draw(hasDrv ? "drv" : "agt");
+  // на компьютере список открыт сразу (как в Яндексе); на телефоне — по кнопке,
+  // но если карта пустая (надо выбрать доставщика) — открываем и там
+  if (points.length && (!narrow.matches || !shownCount())) setList(true);
   Array.prototype.forEach.call(document.querySelectorAll("#seg button"), function (btn) {
     btn.onclick = function () {
       document.querySelectorAll("#seg button").forEach(function (x) { x.classList.remove("on"); });
@@ -479,6 +544,7 @@ async function decodeHash(h) {
   function fit() {
     map.invalidateSize();
     if (userMoved) return;
+    computeBounds();
     if (bounds.length === 1) map.setView(bounds[0], 15);
     else if (bounds.length) map.fitBounds(bounds, { padding: [30, 30], maxZoom: 16 });
     else map.setView([41.31, 69.28], 11);
