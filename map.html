@@ -515,7 +515,7 @@ async function decodeHash(h) {
     // дом — последней точкой последней части маршрута
     var pts = points.concat(home ? [[home[0], home[1], "🏠 Дом"]] : []);
     pts.forEach(function (p) { total += km(prev, [p[0], p[1]]); prev = [p[0], p[1]]; });
-    [["y", "Яндекс", 20], ["g", "Google", 9]].forEach(function (pr) {
+    [["y", "Яндекс", 10], ["g", "Google", 9]].forEach(function (pr) {
       var from = start;
       for (var i = 0; i < pts.length; i += pr[2]) {
         var chunk = pts.slice(i, i + pr[2]);
