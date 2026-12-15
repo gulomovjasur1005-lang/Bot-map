@@ -50,6 +50,16 @@
   .num { width: 24px; height: 24px; border-radius: 50%; color: #fff; font-size: 11px; font-weight: 700;
          display: flex; align-items: center; justify-content: center; border: 2px solid #fff;
          box-shadow: 0 1px 3px rgba(0,0,0,.4); }
+  /* сети: Korzinka — квадрат, Baraka — треугольник (номер маршрута внутри) */
+  .num.sq { border-radius: 4px; }
+  .num.tri { width: 30px; height: 28px; border: 0; box-shadow: none; padding-top: 8px;
+             clip-path: polygon(50% 0, 100% 100%, 0 100%); }
+  #zoneBtn { flex: none; border: 0; background: var(--panel); color: var(--text); font: inherit; font-size: 13px;
+             font-weight: 600; padding: 6px 10px; border-radius: 9px; cursor: pointer; }
+  #zoneBtn.on { background: var(--accent); color: var(--accent-text); }
+  #legend { background: rgba(255,255,255,.92); color: #1d1d1f; border-radius: 8px; padding: 4px 8px;
+            font-size: 12px; box-shadow: 0 1px 4px rgba(0,0,0,.25); }
+  #legend span { margin-right: 8px; white-space: nowrap; }
   .flag { background: #111; color: #fff; padding: 3px 7px; border-radius: 8px; font-size: 12px; font-weight: 600;
           white-space: nowrap; box-shadow: 0 1px 4px rgba(0,0,0,.35); }
   .flag.live::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%;
@@ -106,6 +116,7 @@
       <button data-by="drv" class="on">Экспедитор</button>
       <button data-by="agt">Агент</button>
     </div>
+    <button id="zoneBtn" class="on" style="display:none" title="Границы по доставщикам">⬡</button>
     <button id="routeBtn" style="display:none">🚗 Маршрут</button>
     <button id="listBtn">☰ Список</button>
   </header>
@@ -168,7 +179,8 @@ async function decodeHash(h) {
   document.getElementById("sub").textContent = subParts.join(" · ");
   if (!points.length) document.getElementById("seg").style.display = "none";
 
-  var map = L.map("map", { zoomControl: false });
+  // вид задаём сразу: без него Leaflet падает при рисовании границ
+  var map = L.map("map", { zoomControl: false }).setView([41.31, 69.28], 11);
   L.control.zoom({ position: "bottomright" }).addTo(map);
 
   // Подложка Esri (OSM напрямую блокирует запросы из файлов и Mini App).
@@ -249,6 +261,59 @@ async function decodeHash(h) {
   var hasDrv = Object.keys(drvSet).length > 1;
   if (!hasDrv) document.getElementById("seg").style.display = "none";
 
+  // --- сети клиентов: своя форма точки (остальные клиенты — круг, как было) ---
+  function chainShape(p) {
+    var n = String(p[2] || "");
+    if (/^\s*(korzinka|корзинка)/i.test(n)) return "square";
+    if (/^\s*(baraka|барака)\s*(market\s*)?(то\s*)?№?\s*\d{1,3}\b/i.test(n)) return "triangle";
+    return "circle";
+  }
+  function shapePath(sh, x, y, r) {
+    if (sh === "square") { var k = r * 0.9; return "M" + (x - k) + "," + (y - k) + "h" + 2 * k + "v" + 2 * k + "h" + (-2 * k) + "z"; }
+    if (sh === "triangle") return "M" + x + "," + (y - 1.35 * r) + "L" + (x + 1.2 * r) + "," + (y + 0.8 * r) +
+                                  "L" + (x - 1.2 * r) + "," + (y + 0.8 * r) + "z";
+    return null;
+  }
+  var ShapeMarker = L.CircleMarker.extend({
+    _updatePath: function () {
+      var d = this._renderer && this._renderer._setPath &&
+              shapePath(this.options.shape, this._point.x, this._point.y, Math.max(this._radius, 1));
+      if (!d || this._empty()) return L.CircleMarker.prototype._updatePath.call(this);
+      this._renderer._setPath(this, d);
+    }
+  });
+  var shapeOf = points.map(chainShape);
+  if (shapeOf.some(function (s) { return s !== "circle"; })) {
+    var Legend = L.Control.extend({ options: { position: "bottomleft" }, onAdd: function () {
+      var d = L.DomUtil.create("div"); d.id = "legend";
+      d.innerHTML = "<span>● клиент</span>" +
+        (shapeOf.indexOf("square") >= 0 ? "<span>■ Korzinka</span>" : "") +
+        (shapeOf.indexOf("triangle") >= 0 ? "<span>▲ Baraka</span>" : "");
+      return d;
+    }});
+    new Legend().addTo(map);
+  }
+
+  // --- границы доставщиков: контур вокруг точек каждого доставщика ---
+  function hull(pts) {
+    pts = pts.slice().sort(function (a, b) { return a[1] - b[1] || a[0] - b[0]; });
+    if (pts.length < 3) return pts;
+    function cr(o, a, b) { return (a[1] - o[1]) * (b[0] - o[0]) - (a[0] - o[0]) * (b[1] - o[1]); }
+    var lo = [], up = [], i, q;
+    for (i = 0; i < pts.length; i++) { q = pts[i]; while (lo.length > 1 && cr(lo[lo.length - 2], lo[lo.length - 1], q) <= 0) lo.pop(); lo.push(q); }
+    for (i = pts.length - 1; i >= 0; i--) { q = pts[i]; while (up.length > 1 && cr(up[up.length - 2], up[up.length - 1], q) <= 0) up.pop(); up.push(q); }
+    return lo.slice(0, -1).concat(up.slice(0, -1));
+  }
+  var zonesOn = true, zoneOf = {}, zoneBtn = document.getElementById("zoneBtn");
+  function showZone(k) {
+    var z = zoneOf[k]; if (!z) return;
+    if (zonesOn && curBy === "drv" && (shown[k] || groupKeys.length <= 1)) z.addTo(map); else map.removeLayer(z);
+  }
+  zoneBtn.onclick = function () {
+    zonesOn = !zonesOn; zoneBtn.classList.toggle("on", zonesOn);
+    Object.keys(zoneOf).forEach(showZone);
+  };
+
   var layers = [], chips = document.getElementById("chips");
   chips.style.display = "none";     // выбор групп теперь в панели слева
   var markers = [], colorOf = [];   // по номеру точки — для списка
@@ -266,6 +331,8 @@ async function decodeHash(h) {
     curBy = by;
     layers.forEach(function (l) { map.removeLayer(l); });
     layers = [];
+    Object.keys(zoneOf).forEach(function (k) { map.removeLayer(zoneOf[k]); });
+    zoneOf = {};
     markers = [];
     colorOf = [];
     keyOf = [];
@@ -295,11 +362,16 @@ async function decodeHash(h) {
       groupCnt[key] = groups[key].length;
       groups[key].forEach(function (idx) {
         var p = points[idx], m;
+        var sh = shapeOf[idx];
         if (ordered) {
-          m = L.marker([p[0], p[1]], { icon: L.divIcon({ className: "", iconSize: [24, 24], iconAnchor: [12, 12],
-            html: '<div class="num" style="background:' + color + '">' + (idx + 1) + "</div>" }) });
+          var tri = sh === "triangle";
+          m = L.marker([p[0], p[1]], { icon: L.divIcon({ className: "", iconSize: tri ? [30, 28] : [24, 24],
+            iconAnchor: tri ? [15, 18] : [12, 12],
+            html: '<div class="num' + (sh === "square" ? " sq" : tri ? " tri" : "") + '" style="background:' + color + '">' +
+                  (idx + 1) + "</div>" }) });
         } else {
-          m = L.circleMarker([p[0], p[1]], { radius: 8, color: "#fff", weight: 2, fillColor: color, fillOpacity: 0.95 });
+          m = new ShapeMarker([p[0], p[1]], { radius: 8, color: "#fff", weight: 2, fillColor: color,
+                                              fillOpacity: 0.95, shape: sh });
         }
         m.bindPopup(popupHtml(p, idx));
         m.addTo(layer);
@@ -307,7 +379,17 @@ async function decodeHash(h) {
         colorOf[idx] = color;
       });
       layers.push(layer);
+      // граница доставщика (только когда красим по экспедитору)
+      if (by === "drv" && keys.length > 1) {
+        var hp = hull(groups[key].map(function (i) { return [points[i][0], points[i][1]]; }));
+        if (hp.length >= 3) {
+          zoneOf[key] = L.polygon(hp, { color: color, weight: 2, fillColor: color, fillOpacity: 0.12,
+                                        interactive: false });
+          showZone(key);
+        }
+      }
     });
+    zoneBtn.style.display = Object.keys(zoneOf).length ? "" : "none";
     renderGroups();
     renderList();
   }
@@ -336,6 +418,7 @@ async function decodeHash(h) {
   function setShown(k, on) {
     if (on) { shown[k] = 1; layerOf[k].addTo(map); }
     else { delete shown[k]; map.removeLayer(layerOf[k]); }
+    showZone(k);
   }
   grpEl.onclick = function (e) {
     var a = e.target.closest("[data-a]"), g = e.target.closest(".g");
