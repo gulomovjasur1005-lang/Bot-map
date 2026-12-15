@@ -189,7 +189,9 @@ async function decodeHash(h) {
 
   // Подложка Esri (OSM напрямую блокирует запросы из файлов и Mini App).
   L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}", {
-    maxZoom: 19, attribution: "© Esri, HERE, Garmin, © OpenStreetMap"
+    // у Esri подробные плитки есть не везде: выше 17 их нет на окраинах и в регионах
+    // («Map data not yet available»). Берём плитки 17-го уровня и просто увеличиваем их.
+    maxNativeZoom: 17, maxZoom: 19, attribution: "© Esri, HERE, Garmin, © OpenStreetMap"
   }).addTo(map);
 
   var COLORS = ["#2a78d6", "#e8590c", "#2f9e44", "#ae3ec9", "#c92a2a", "#0b7285",
