@@ -332,7 +332,7 @@ async function decodeHash(h) {
   // --- кнопки групп сверху (как на карте Olma): форма + название + сколько точек
   // у выбранных доставщиков; нажал — группа скрыта/показана ---
   var grpOn = {};
-  GROUPS.forEach(function (g) { grpOn[g] = true; });
+  GROUPS.forEach(function (g) { grpOn[g] = false; });   // сначала выключены: нажал — появилась
   function grpOk(p) { return !p.grp || grpOn[p.grp]; }
   function renderGrpChips() {
     if (!hasGrp) return;
@@ -501,10 +501,18 @@ async function decodeHash(h) {
   var narrow = window.matchMedia("(max-width: 700px)");
   function renderList() {
     var q = qEl.value.trim().toLowerCase(), html = "", shown = 0;
-    if (groupKeys.length > 1 && !shownCount()) {
-      itemsEl.innerHTML = '<div class="hint">👆 Отметь ' + (curBy === "drv" ? "доставщика" : "группу") +
-                          " — его точки появятся на карте и в списке</div>";
-      return;
+    if (!shownCount()) {
+      var anySel = points.some(function (p, i) { return inSel(i); });
+      if (groupKeys.length > 1 && !anySel) {
+        itemsEl.innerHTML = '<div class="hint">👆 Отметь ' + (curBy === "drv" ? "доставщика" : "группу") +
+                            " — его точки появятся на карте и в списке</div>";
+        return;
+      }
+      if (hasGrp) {
+        itemsEl.innerHTML = '<div class="hint">👆 Нажми группу сверху (Розничный, Olma, Korzinka…) — ' +
+                            "её точки появятся на карте</div>";
+        return;
+      }
     }
     points.forEach(function (p, idx) {
       if (!isShown(idx)) return;
