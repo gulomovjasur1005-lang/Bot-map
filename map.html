@@ -54,6 +54,9 @@
   .num.sq { border-radius: 4px; }
   .num.tri { width: 30px; height: 28px; border: 0; box-shadow: none; padding-top: 8px;
              clip-path: polygon(50% 0, 100% 100%, 0 100%); }
+  .num.trd { width: 30px; height: 28px; border: 0; box-shadow: none; padding-bottom: 8px;
+             clip-path: polygon(0 0, 100% 0, 50% 100%); }
+  .chip b { font-weight: 700; }
   #zoneBtn { flex: none; border: 0; background: var(--panel); color: var(--text); font: inherit; font-size: 13px;
              font-weight: 600; padding: 6px 10px; border-radius: 9px; cursor: pointer; }
   #zoneBtn.on { background: var(--accent); color: var(--accent-text); }
@@ -232,7 +235,9 @@ async function decodeHash(h) {
   // какие группы (доставщики / ТП) сейчас показаны на карте
   var groupKeys = [], groupCnt = {}, groupColor = {}, layerOf = {}, keyOf = [],
       shown = {}, shownBy = null;
-  function isShown(i) { return groupKeys.length <= 1 || !keyOf.length || !!shown[keyOf[i]]; }
+  // inSel — точка у выбранных слева доставщиков/групп; isShown — ещё и её группа включена сверху
+  function inSel(i) { return groupKeys.length <= 1 || !keyOf.length || !!shown[keyOf[i]]; }
+  function isShown(i) { return inSel(i) && (typeof grpOk !== "function" || grpOk(points[i])); }
   computeBounds();
 
   // линия маршрута + старт
@@ -273,10 +278,11 @@ async function decodeHash(h) {
                       "Baraka": "#7b2ff7", "Остальные": "#868e96" };
   // группу и форму храним на самой точке: при пересчёте маршрута точки меняют порядок
   points.forEach(function (p, i) { p.grp = DATA.g ? GROUPS[DATA.g[i]] || "Остальные" : null; });
+  // форма точки по группе: Розничный ✚, Olma ●, Korzinka ■, Baraka ▲, Остальные ▼
+  var GROUP_SHAPE = { "Розничный": "plus", "Olma": "circle", "Korzinka": "square",
+                      "Baraka": "triangle", "Остальные": "tridown" };
   function chainShape(p) {
-    if (p.grp === "Korzinka") return "square";
-    if (p.grp === "Baraka") return "triangle";
-    if (p.grp) return "circle";
+    if (p.grp) return GROUP_SHAPE[p.grp] || "circle";
     var n = String(p[2] || "");
     if (/^\s*(korzinka|корзинка)/i.test(n)) return "square";
     if (/^\s*(baraka|барака)\s*(market\s*)?(то\s*)?№?\s*\d{1,3}\b/i.test(n)) return "triangle";
@@ -286,7 +292,20 @@ async function decodeHash(h) {
     if (sh === "square") { var k = r * 0.9; return "M" + (x - k) + "," + (y - k) + "h" + 2 * k + "v" + 2 * k + "h" + (-2 * k) + "z"; }
     if (sh === "triangle") return "M" + x + "," + (y - 1.35 * r) + "L" + (x + 1.2 * r) + "," + (y + 0.8 * r) +
                                   "L" + (x - 1.2 * r) + "," + (y + 0.8 * r) + "z";
+    if (sh === "tridown") return "M" + x + "," + (y + 1.35 * r) + "L" + (x + 1.2 * r) + "," + (y - 0.8 * r) +
+                                 "L" + (x - 1.2 * r) + "," + (y - 0.8 * r) + "z";
+    if (sh === "plus") {
+      var a = r * 0.45, b = r * 1.25;
+      return "M" + (x - a) + "," + (y - b) + "h" + 2 * a + "v" + (b - a) + "h" + (b - a) + "v" + 2 * a +
+             "h" + (a - b) + "v" + (b - a) + "h" + (-2 * a) + "v" + (a - b) + "h" + (a - b) + "v" + (-2 * a) +
+             "h" + (b - a) + "z";
+    }
     return null;
+  }
+  function shapeSvg(sh, color) {
+    var d = shapePath(sh, 8, 8, 5.5) || "M2.5,8a5.5,5.5 0 1,0 11,0a5.5,5.5 0 1,0 -11,0";
+    return '<svg width="16" height="16" viewBox="0 0 16 16" style="flex:none"><path d="' + d +
+           '" fill="' + color + '" stroke="#fff" stroke-width="1"/></svg>';
   }
   var ShapeMarker = L.CircleMarker.extend({
     _updatePath: function () {
@@ -298,7 +317,8 @@ async function decodeHash(h) {
   });
   points.forEach(function (p) { p.sh = chainShape(p); });
   var shapeOf = points.map(function (p) { return p.sh; });
-  if (shapeOf.some(function (s) { return s !== "circle"; })) {
+  // старые данные без групп — подсказка про формы внизу
+  if (!hasGrp && shapeOf.some(function (s) { return s !== "circle"; })) {
     var Legend = L.Control.extend({ options: { position: "bottomleft" }, onAdd: function () {
       var d = L.DomUtil.create("div"); d.id = "legend";
       d.innerHTML = "<span>● клиент</span>" +
@@ -307,6 +327,24 @@ async function decodeHash(h) {
       return d;
     }});
     new Legend().addTo(map);
+  }
+
+  // --- кнопки групп сверху (как на карте Olma): форма + название + сколько точек
+  // у выбранных доставщиков; нажал — группа скрыта/показана ---
+  var grpOn = {};
+  GROUPS.forEach(function (g) { grpOn[g] = true; });
+  function grpOk(p) { return !p.grp || grpOn[p.grp]; }
+  function renderGrpChips() {
+    if (!hasGrp) return;
+    chips.style.display = "";
+    var cnt = {};
+    points.forEach(function (p, i) { if (inSel(i)) cnt[p.grp] = (cnt[p.grp] || 0) + 1; });
+    var all = {};
+    points.forEach(function (p) { all[p.grp] = 1; });
+    chips.innerHTML = GROUPS.filter(function (g) { return all[g]; }).map(function (g) {
+      return '<button class="chip' + (grpOn[g] ? "" : " off") + '" data-g="' + g + '">' +
+             shapeSvg(GROUP_SHAPE[g], GROUP_COLOR[g]) + esc(g) + " <b>" + (cnt[g] || 0) + "</b></button>";
+    }).join("");
   }
 
   // --- границы доставщиков: контур вокруг точек каждого доставщика ---
@@ -330,7 +368,15 @@ async function decodeHash(h) {
   };
 
   var layers = [], chips = document.getElementById("chips");
-  chips.style.display = "none";     // выбор групп теперь в панели слева
+  chips.style.display = "none";     // сверху — только кнопки групп клиентов (если есть)
+  chips.onclick = function (e) {
+    var b = e.target.closest("[data-g]"); if (!b) return;
+    var g = b.getAttribute("data-g");
+    grpOn[g] = !grpOn[g];
+    draw(curBy);
+    userMoved = false;
+    fit();
+  };
   var markers = [], colorOf = [];   // по номеру точки — для списка
   function popupHtml(p, idx) {
     var meta = "";
@@ -380,17 +426,18 @@ async function decodeHash(h) {
         var p = points[idx], m;
         var sh = p.sh;
         if (ordered) {
-          var tri = sh === "triangle";
+          var tri = sh === "triangle" || sh === "tridown";
           m = L.marker([p[0], p[1]], { icon: L.divIcon({ className: "", iconSize: tri ? [30, 28] : [24, 24],
-            iconAnchor: tri ? [15, 18] : [12, 12],
-            html: '<div class="num' + (sh === "square" ? " sq" : tri ? " tri" : "") + '" style="background:' + color + '">' +
+            iconAnchor: sh === "triangle" ? [15, 18] : sh === "tridown" ? [15, 10] : [12, 12],
+            html: '<div class="num' + (sh === "square" ? " sq" : sh === "triangle" ? " tri" : sh === "tridown" ? " trd" : "") +
+                  '" style="background:' + color + '">' +
                   (idx + 1) + "</div>" }) });
         } else {
           m = new ShapeMarker([p[0], p[1]], { radius: 8, color: "#fff", weight: 2, fillColor: color,
                                               fillOpacity: 0.95, shape: sh });
         }
         m.bindPopup(popupHtml(p, idx));
-        m.addTo(layer);
+        if (grpOk(p)) m.addTo(layer);
         markers[idx] = m;
         colorOf[idx] = color;
       });
@@ -417,6 +464,7 @@ async function decodeHash(h) {
     return points.filter(function (p, i) { return isShown(i); }).length;
   }
   function renderGroups() {
+    renderGrpChips();
     if (groupKeys.length <= 1) { grpEl.style.display = "none"; return; }
     grpEl.style.display = "";
     var html = '<div class="gh"><button data-a="all">✅ Все</button><button data-a="none">✖ Убрать все</button></div>';
