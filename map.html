@@ -187,12 +187,25 @@ async function decodeHash(h) {
   var map = L.map("map", { zoomControl: false }).setView([41.31, 69.28], 11);
   L.control.zoom({ position: "bottomright" }).addTo(map);
 
-  // Подложка Esri (OSM напрямую блокирует запросы из файлов и Mini App).
-  L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}", {
+  // Подложки: кнопка справа вверху переключает, выбор запоминается.
+  var BASES = {
     // у Esri подробные плитки есть не везде: выше 17 их нет на окраинах и в регионах
     // («Map data not yet available»). Берём плитки 17-го уровня и просто увеличиваем их.
-    maxNativeZoom: 17, maxZoom: 19, attribution: "© Esri, HERE, Garmin, © OpenStreetMap"
-  }).addTo(map);
+    "Esri": L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}", {
+      maxNativeZoom: 17, maxZoom: 19, attribution: "© Esri, HERE, Garmin, © OpenStreetMap" }),
+    "OSM": L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+      maxZoom: 19, attribution: "© OpenStreetMap" }),
+    // те же данные OSM с другого сервера — если OSM вдруг не грузится
+    "OSM светлая": L.tileLayer("https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png", {
+      subdomains: "abcd", maxZoom: 19, attribution: "© OpenStreetMap, © CARTO" })
+  };
+  var baseName = "Esri";
+  try { var saved = localStorage.getItem("botmap_base"); if (BASES[saved]) baseName = saved; } catch (e) {}
+  BASES[baseName].addTo(map);
+  L.control.layers(BASES, null, { position: "topright", collapsed: true }).addTo(map);
+  map.on("baselayerchange", function (e) {
+    try { localStorage.setItem("botmap_base", e.name); } catch (err) {}
+  });
 
   var COLORS = ["#2a78d6", "#e8590c", "#2f9e44", "#ae3ec9", "#c92a2a", "#0b7285",
                 "#e67700", "#5f3dc4", "#d6336c", "#5c940d", "#1864ab", "#862e9c",
