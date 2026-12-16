@@ -177,8 +177,22 @@ async function decodeHash(h) {
   var points = DATA.p || [], drivers = DATA.d || [], ordered = !!DATA.o, start = DATA.s,
       home = DATA.h;
   document.getElementById("title").textContent = DATA.t || "Карта";
+  // сколько заказов в точке (DATA.n): 2 заказа в одном месте — одна точка, но считаем 2.
+  // Храним на самой точке: маршрут меняет порядок точек.
+  var hasN = !!DATA.n;
+  points.forEach(function (p, i) { p.no = hasN ? DATA.n[i] || 1 : 1; });
+  function ordSum(list) { return list.reduce(function (s, p) { return s + p.no; }, 0); }
+  function word(n, one, few, many) {
+    var a = n % 10, b = n % 100;
+    return n + " " + (a === 1 && b !== 11 ? one : a >= 2 && a <= 4 && (b < 12 || b > 14) ? few : many);
+  }
+  // «75 заказов · 71 точка» (или просто «71 точка», если везде по одному заказу)
+  function countText(list) {
+    var pt = word(list.length, "точка", "точки", "точек");
+    return hasN ? word(ordSum(list), "заказ", "заказа", "заказов") + " · " + pt : pt;
+  }
   var subParts = [];
-  if (points.length) subParts.push(points.length + " точек");
+  if (points.length) subParts.push(countText(points));
   if (drivers.length) subParts.push(drivers.length + " на линии");
   document.getElementById("sub").textContent = subParts.join(" · ");
   if (!points.length) document.getElementById("seg").style.display = "none";
@@ -355,7 +369,7 @@ async function decodeHash(h) {
     if (!hasGrp) return;
     chips.style.display = "";
     var cnt = {};
-    points.forEach(function (p, i) { if (inSel(i)) cnt[p.grp] = (cnt[p.grp] || 0) + 1; });
+    points.forEach(function (p, i) { if (inSel(i)) cnt[p.grp] = (cnt[p.grp] || 0) + p.no; });
     var all = {};
     points.forEach(function (p) { all[p.grp] = 1; });
     chips.innerHTML = GROUPS.filter(function (g) { return all[g]; }).map(function (g) {
@@ -438,7 +452,7 @@ async function decodeHash(h) {
       if (shown[key] || keys.length <= 1) layer.addTo(map);
       layerOf[key] = layer;
       groupColor[key] = color;
-      groupCnt[key] = groups[key].length;
+      groupCnt[key] = groups[key].reduce(function (s, i) { return s + points[i].no; }, 0);
       groups[key].forEach(function (idx) {
         var p = points[idx], m;
         var sh = p.sh;
@@ -492,9 +506,9 @@ async function decodeHash(h) {
               esc(k) + '</span><span class="cnt">' + groupCnt[k] + "</span></div>";
     });
     grpEl.innerHTML = html;
-    var n = shownCount();
-    document.getElementById("sub").textContent = points.length + " точек" +
-      (n < points.length ? " · на карте " + n : "");
+    var vis = points.filter(function (p, i) { return isShown(i); });
+    document.getElementById("sub").textContent = countText(points) +
+      (vis.length < points.length ? " · на карте " + (hasN ? ordSum(vis) : vis.length) : "");
   }
   function setShown(k, on) {
     if (on) { shown[k] = 1; layerOf[k].addTo(map); }
@@ -705,7 +719,7 @@ async function decodeHash(h) {
     });
     routeBar.innerHTML = html;
     routeBar.style.display = "";
-    document.getElementById("sub").textContent = points.length + " точек · ≈ " + total.toFixed(1) +
+    document.getElementById("sub").textContent = countText(points) + " · ≈ " + total.toFixed(1) +
       " км по прямой" + (home ? " (с дорогой домой)" : "");
   }
 
