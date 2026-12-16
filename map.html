@@ -186,10 +186,11 @@ async function decodeHash(h) {
     var a = n % 10, b = n % 100;
     return n + " " + (a === 1 && b !== 11 ? one : a >= 2 && a <= 4 && (b < 12 || b > 14) ? few : many);
   }
-  // «75 заказов · 71 точка» (или просто «71 точка», если везде по одному заказу)
+  // считаем ТОЧКИ (места): 3 заказа в одну Korzinka — одна точка.
+  // «395 точек (551 заказ)» — заказы только для справки
   function countText(list) {
     var pt = word(list.length, "точка", "точки", "точек");
-    return hasN ? word(ordSum(list), "заказ", "заказа", "заказов") + " · " + pt : pt;
+    return hasN ? pt + " (" + word(ordSum(list), "заказ", "заказа", "заказов") + ")" : pt;
   }
   var subParts = [];
   if (points.length) subParts.push(countText(points));
@@ -369,7 +370,7 @@ async function decodeHash(h) {
     if (!hasGrp) return;
     chips.style.display = "";
     var cnt = {};
-    points.forEach(function (p, i) { if (inSel(i)) cnt[p.grp] = (cnt[p.grp] || 0) + p.no; });
+    points.forEach(function (p, i) { if (inSel(i)) cnt[p.grp] = (cnt[p.grp] || 0) + 1; });
     var all = {};
     points.forEach(function (p) { all[p.grp] = 1; });
     chips.innerHTML = GROUPS.filter(function (g) { return all[g]; }).map(function (g) {
@@ -452,7 +453,7 @@ async function decodeHash(h) {
       if (shown[key] || keys.length <= 1) layer.addTo(map);
       layerOf[key] = layer;
       groupColor[key] = color;
-      groupCnt[key] = groups[key].reduce(function (s, i) { return s + points[i].no; }, 0);
+      groupCnt[key] = groups[key].length;   // точек (мест), не заказов
       groups[key].forEach(function (idx) {
         var p = points[idx], m;
         var sh = p.sh;
@@ -508,7 +509,7 @@ async function decodeHash(h) {
     grpEl.innerHTML = html;
     var vis = points.filter(function (p, i) { return isShown(i); });
     document.getElementById("sub").textContent = countText(points) +
-      (vis.length < points.length ? " · на карте " + (hasN ? ordSum(vis) : vis.length) : "");
+      (vis.length < points.length ? " · на карте " + vis.length : "");
   }
   function setShown(k, on) {
     if (on) { shown[k] = 1; layerOf[k].addTo(map); }
