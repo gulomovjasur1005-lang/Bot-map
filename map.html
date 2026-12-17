@@ -654,20 +654,60 @@ async function decodeHash(h) {
   }
   // ближайший сосед + 2-opt + перенос точки (как в боте, только в телефоне)
   // end — дом: путь обязательно заканчивается у него (узел E в матрице)
-  function optimize(st, pts, end) {
+  // время по ДОРОГАМ (OSRM по карте OpenStreetMap) между всеми узлами; null — не вышло
+  function roadMatrix(nodes) {
+    if (nodes.length > 100) return Promise.resolve(null);
+    var c = nodes.map(function (q) { return q[1].toFixed(6) + "," + q[0].toFixed(6); }).join(";");
+    var ctl = window.AbortController ? new AbortController() : null;
+    var timer = setTimeout(function () { if (ctl) ctl.abort(); }, 12000);
+    return fetch("https://router.project-osrm.org/table/v1/driving/" + c + "?annotations=duration",
+                 ctl ? { signal: ctl.signal } : {})
+      .then(function (r) { return r.json(); })
+      .then(function (j) {
+        clearTimeout(timer);
+        if (!j || j.code !== "Ok" || !j.durations) return null;
+        var M = j.durations;
+        for (var a = 0; a < M.length; a++) for (var b = 0; b < M.length; b++)
+          if (M[a][b] == null) M[a][b] = dist(nodes[a], nodes[b]) * 111000 / 8;   // ~30 км/ч
+        return M;
+      })
+      .catch(function () { clearTimeout(timer); return null; });
+  }
+  function optimize(st, pts, end, M) {
     var nodes = [st].concat(pts.map(function (p) { return [p[0], p[1]]; })), n = nodes.length, i, j;
     if (end) nodes.push(end);
     var E = end ? n : -1;
-    var D = nodes.map(function (a) { return nodes.map(function (b) { return dist(a, b); }); });
+    // по дорогам (M — секунды, туда/обратно усредняем) или по прямой
+    var D = M ? nodes.map(function (a, x) { return nodes.map(function (b, y) { return (M[x][y] + M[y][x]) / 2; }); })
+              : nodes.map(function (a) { return nodes.map(function (b) { return dist(a, b); }); });
     // стоимость a → b; b = -1 — «конец пути»: до дома или ничего
     function lk(a, b) { return b >= 0 ? D[a][b] : (E >= 0 ? D[a][E] : 0); }
-    var path = [0], left = [];
-    for (i = 1; i < n; i++) left.push(i);
-    while (left.length) {
-      var cur = path[path.length - 1], bi = 0;
-      for (i = 1; i < left.length; i++) if (D[cur][left[i]] < D[cur][left[bi]]) bi = i;
-      path.push(left.splice(bi, 1)[0]);
+    function cost(p) { var s = 0; for (var q = 0; q < p.length - 1; q++) s += D[p[q]][p[q + 1]]; return s + lk(p[p.length - 1], -1); }
+    // несколько вариантов «с какой точки начать» (ближайшие к старту), каждый улучшаем,
+    // берём самый быстрый — жадный «к ближайшему» часто начинает не с того конца
+    var firsts = [];
+    for (i = 1; i < n; i++) firsts.push(i);
+    firsts.sort(function (a, b) { return D[0][a] - D[0][b]; });
+    firsts = firsts.slice(0, n <= 40 ? 12 : n <= 90 ? 5 : 2);
+    var bestPath = null, bestCost = Infinity;
+    firsts.forEach(function (f) {
+      var p = improve(nearestFrom(f));
+      var c = cost(p);
+      if (c < bestCost) { bestCost = c; bestPath = p; }
+    });
+    return bestPath.slice(1).map(function (k) { return pts[k - 1]; });
+
+    function nearestFrom(f) {
+      var path = [0, f], left = [];
+      for (var q = 1; q < n; q++) if (q !== f) left.push(q);
+      while (left.length) {
+        var cur = path[path.length - 1], bi = 0;
+        for (var r = 1; r < left.length; r++) if (D[cur][left[r]] < D[cur][left[bi]]) bi = r;
+        path.push(left.splice(bi, 1)[0]);
+      }
+      return path;
     }
+    function improve(path) {
     var improved = true, guard = 0;
     while (improved && guard++ < 50) {
       improved = false;
@@ -693,7 +733,8 @@ async function decodeHash(h) {
         if (best) { rest.splice(best[1], 0, x); path = rest; improved = true; }
       }
     }
-    return path.slice(1).map(function (k) { return pts[k - 1]; });
+    return path;
+    }
   }
 
   function routeUrl(provider, from, pts) {
@@ -703,6 +744,7 @@ async function decodeHash(h) {
     return "https://yandex.uz/maps/?mode=routes&rtext=" + c.join("~") + "&rtt=auto&ruri=" +
            new Array(c.length).join("~");
   }
+  var byRoads = false;   // порядок посчитан по дорогам (бот или OSRM)
   function showRouteBar() {
     var html = "", total = 0, prev = start;
     // дом — последней точкой последней части маршрута
@@ -724,23 +766,27 @@ async function decodeHash(h) {
     routeBar.innerHTML = html;
     routeBar.style.display = "";
     document.getElementById("sub").textContent = countText(points) + " · ≈ " + total.toFixed(1) +
-      " км по прямой" + (home ? " (с дорогой домой)" : "");
+      " км по прямой" + (home ? " (с дорогой домой)" : "") +
+      (byRoads ? " · порядок по дорогам" : " · порядок по прямой");
   }
 
   routeBtn.onclick = function () {
     routeBtn.disabled = true;
     routeBtn.textContent = "⏳ Где ты…";
+    var gotLoc;
     getLocation().then(function (loc) {
+      gotLoc = loc;
+      // порядок от бота (по дорогам) не трогаем — только ссылки от «где ты»
+      if (fixedOrder) return null;
+      routeBtn.textContent = "⏳ Считаю по дорогам…";
+      var nodes = [loc].concat(points.map(function (p) { return [p[0], p[1]]; }))
+                       .concat(home ? [home] : []);
+      return roadMatrix(nodes);
+    }).then(function (M) {
+      var loc = gotLoc;
       start = loc;
-      if (fixedOrder) {
-        // порядок не трогаем; без дома можно ехать с любого конца — с ближнего
-        if (!home && dist(loc, [points[points.length - 1][0], points[points.length - 1][1]]) <
-                     dist(loc, [points[0][0], points[0][1]])) {
-          points.reverse();   // метки и список перерисует draw() ниже
-        }
-      } else {
-        points = optimize(loc, points, home);
-      }
+      if (!fixedOrder) points = optimize(loc, points, home, M);
+      byRoads = !!M || fixedOrder;
       ordered = true;
       computeBounds();
       drawRoute();
