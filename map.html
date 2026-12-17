@@ -611,7 +611,10 @@ async function decodeHash(h) {
 
   // --- «🚗 Маршрут»: берём геопозицию телефона и считаем порядок прямо здесь ---
   var routeBtn = document.getElementById("routeBtn"), routeBar = document.getElementById("routeBar");
-  if (DATA.r && points.length > 1 && !ordered) routeBtn.style.display = "";
+  // DATA.fx — порядок уже посчитан ботом (OR-Tools по дорогам): тот же, что бот
+  // присылает по локации. Кнопка тогда только берёт «где ты» и строит ссылки.
+  var fixedOrder = !!DATA.fx;
+  if (DATA.r && points.length > 1 && (!ordered || fixedOrder)) routeBtn.style.display = "";
 
   function getLocation() {
     return new Promise(function (resolve, reject) {
@@ -729,7 +732,15 @@ async function decodeHash(h) {
     routeBtn.textContent = "⏳ Где ты…";
     getLocation().then(function (loc) {
       start = loc;
-      points = optimize(loc, points, home);
+      if (fixedOrder) {
+        // порядок не трогаем; без дома можно ехать с любого конца — с ближнего
+        if (!home && dist(loc, [points[points.length - 1][0], points[points.length - 1][1]]) <
+                     dist(loc, [points[0][0], points[0][1]])) {
+          points.reverse();   // метки и список перерисует draw() ниже
+        }
+      } else {
+        points = optimize(loc, points, home);
+      }
       ordered = true;
       computeBounds();
       drawRoute();
