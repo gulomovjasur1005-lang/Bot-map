@@ -102,9 +102,32 @@
   .it .nm { font-weight: 600; }
   .it .ad { color: var(--hint); font-size: 12px; margin-top: 2px; }
   /* телефон: список снизу на пол-экрана; компьютер: слева */
+  #listClose { display: none; }
   @media (max-width: 700px) {
     #main { flex-direction: column-reverse; }
-    #list { height: 48%; border-top: 1px solid rgba(128,128,128,.25); }
+    #list { height: 40%; border-top: 1px solid rgba(128,128,128,.25); }
+    /* телефон: заголовок в одну строку, кнопки — второй строкой (не сжимают название) */
+    header { flex-wrap: wrap; padding: 6px 10px 2px; gap: 6px; overflow-x: auto; }
+    header .ttl { flex: 1 1 100%; display: flex; align-items: baseline; gap: 8px; }
+    h1 { font-size: 15px; margin: 0; flex: none; max-width: 60%; }
+    .sub { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .seg { flex: 1 1 auto; }
+    .seg button { flex: 1; padding: 5px 4px; }
+    #listBtn .lbl { display: none; }   /* на телефоне только ☰ — кнопки в одну строку */
+    #zoneBtn, #routeBtn, #listBtn { padding: 5px 9px; }
+    #chips { padding: 4px 10px 6px; gap: 5px; }
+    .chip { padding: 4px 9px; font-size: 12px; }
+    #list input { margin: 4px 10px 6px; padding: 7px 10px; }
+    #grp { max-height: 62%; }
+    .hint { padding: 12px 16px; }
+    .g { padding: 6px 12px; }
+    .it { padding: 7px 12px; }
+    #listClose { display: block; flex: none; border: 0; background: transparent; color: var(--hint);
+                 font: inherit; font-size: 12px; padding: 4px 0 0; cursor: pointer; }
+    #listClose::before { content: ""; display: block; width: 36px; height: 4px; border-radius: 2px;
+                         background: rgba(128,128,128,.45); margin: 0 auto 2px; }
+    .leaflet-control-attribution { font-size: 9px !important; max-width: 70%; white-space: nowrap;
+                                   overflow: hidden; text-overflow: ellipsis; }
   }
   @media (min-width: 701px) {
     #list { width: 340px; border-right: 1px solid rgba(128,128,128,.25); }
@@ -122,12 +145,12 @@
     </div>
     <button id="zoneBtn" class="on" style="display:none" title="Границы по доставщикам">⬡</button>
     <button id="routeBtn" style="display:none">🚗 Маршрут</button>
-    <button id="listBtn">☰ Список</button>
+    <button id="listBtn" title="Список">☰<span class="lbl"> Список</span></button>
   </header>
   <div id="chips"></div>
   <div id="routeBar" class="bar" style="display:none"></div>
   <div id="main">
-    <div id="list"><input id="q" type="search" placeholder="Поиск по названию или адресу"><div id="grp"></div><div id="items"></div></div>
+    <div id="list"><button id="listClose">▾ Скрыть список — карта на весь экран</button><input id="q" type="search" placeholder="Поиск по названию или адресу"><div id="grp"></div><div id="items"></div></div>
     <div id="map"></div>
   </div>
 </div>
@@ -568,9 +591,15 @@ async function decodeHash(h) {
     // если группа этой точки скрыта фильтром — показываем её
     layers.forEach(function (l) { if (l.hasLayer(m) && !map.hasLayer(l)) l.addTo(map); });
     userMoved = true;
-    map.setView([p[0], p[1]], Math.max(map.getZoom(), 16));
-    m.openPopup();
+    // телефон: список закрываем — точка на большой карте (вернуть: ☰ Список)
+    if (narrow.matches) setList(false);
+    setTimeout(function () {
+      map.invalidateSize();
+      map.setView([p[0], p[1]], Math.max(map.getZoom(), 16));
+      m.openPopup();
+    }, narrow.matches ? 80 : 0);
   };
+  document.getElementById("listClose").onclick = function () { setList(false); };
   qEl.oninput = renderList;
   function setList(open) {
     listEl.classList.toggle("open", open);
